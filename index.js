@@ -32,7 +32,8 @@ async function alert(guild, title, description, color = 0xEF4444) {
 }
 function safe(id) { return trusted.has(id) || id === client.user?.id; }
 async function executor(guild, type) { await new Promise(r => setTimeout(r, 900)); const logs = await guild.fetchAuditLogs({ type, limit: 3 }).catch(() => null); return logs?.entries.find(e => Date.now() - e.createdTimestamp < 15000)?.executor || null; }
-async function watch(guild, type, label, limit) {\n  if (!securitySettings.antiNuke) return;
+async function watch(guild, type, label, limit) {
+  if (!securitySettings.antiNuke) return;
   const user = await executor(guild, type);
   if (!user || user.bot || safe(user.id)) return;
   const key = guild.id + ":" + user.id + ":" + type, now = Date.now();
