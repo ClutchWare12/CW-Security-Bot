@@ -1,6 +1,7 @@
 require("dotenv").config();
 const crypto = require("node:crypto");
 const path = require("node:path");
+const fs = require("node:fs");
 const express = require("express");
 const { Client, GatewayIntentBits, Partials, REST, Routes, SlashCommandBuilder, PermissionFlagsBits, AuditLogEvent, EmbedBuilder, ChannelType } = require("discord.js");
 
@@ -86,11 +87,44 @@ const commands = [
   new SlashCommandBuilder().setName("purge").setDescription("Bulk delete recent messages").addIntegerOption(o => o.setName("amount").setDescription("Number of messages (1–100)").setMinValue(1).setMaxValue(100).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
   new SlashCommandBuilder().setName("slowmode").setDescription("Set this channel's slowmode").addIntegerOption(o => o.setName("seconds").setDescription("Delay in seconds (0–21600)").setMinValue(0).setMaxValue(21600).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
   new SlashCommandBuilder().setName("security-report").setDescription("View the latest ClutchWare security alerts").setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
-  new SlashCommandBuilder().setName("security-logs").setDescription("View recent security log events").setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  new SlashCommandBuilder().setName("security-logs").setDescription("View recent security log events").setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+  new SlashCommandBuilder().setName("warn").setDescription("Issue a formal warning to a member").addUserOption(o=>o.setName("user").setDescription("Member to warn").setRequired(true)).addStringOption(o=>o.setName("reason").setDescription("Reason for warning").setRequired(true).setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+  new SlashCommandBuilder().setName("warnings").setDescription("View a member's warning history").addUserOption(o=>o.setName("user").setDescription("Member to inspect").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+  new SlashCommandBuilder().setName("clear-warnings").setDescription("Clear a member's warning history").addUserOption(o=>o.setName("user").setDescription("Member whose warnings to clear").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("unban").setDescription("Remove a server ban by user ID").addStringOption(o=>o.setName("user_id").setDescription("Discord user ID").setRequired(true)).addStringOption(o=>o.setName("reason").setDescription("Reason for unban").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
 ].map(c => c.toJSON());
+
+const WARNINGS_FILE = process.env.WARNINGS_FILE || path.join(__dirname, "cw-warnings.json");
+function readWarnings() { try { const value=JSON.parse(fs.readFileSync(WARNINGS_FILE,"utf8")); return value && typeof value==="object" ? value : {}; } catch { return {}; } }
+function writeWarnings(value) { fs.writeFileSync(WARNINGS_FILE,JSON.stringify(value,null,2)); }
 
 client.on("interactionCreate", async i => {
   if (!i.isChatInputCommand()) return;
+  if (["warn","warnings","clear-warnings","unban"].includes(i.commandName)) {
+    const isWarn = i.commandName === "warn";
+    const isWarnings = i.commandName === "warnings";
+    const isClear = i.commandName === "clear-warnings";
+    const isUnban = i.commandName === "unban";
+    const required = isClear ? PermissionFlagsBits.Administrator : isUnban ? PermissionFlagsBits.BanMembers : PermissionFlagsBits.ModerateMembers;
+    if (!i.memberPermissions?.has(required)) return i.reply({content:"You don't have permission to use this command.",ephemeral:true});
+    if (isUnban) {
+      const userId=i.options.getString("user_id",true).trim();
+      if (!/^\d{17,20}$/.test(userId)) return i.reply({content:"Enter a valid Discord user ID.",ephemeral:true});
+      const reason=i.options.getString("reason") || "No reason provided";
+      try { await i.guild.members.unban(userId,reason+" • Moderator: "+i.user.tag); await alert(i.guild,"Member unbanned","Moderator: "+i.user.tag+"\nUser ID: "+userId+"\nReason: "+reason,0x22C55E); return i.reply({content:"💜 Unbanned user ID "+userId+".",ephemeral:true}); }
+      catch { return i.reply({content:"Could not unban that ID. Check whether the user is currently banned and whether I have Ban Members permission.",ephemeral:true}); }
+    }
+    const user=i.options.getUser("user",true), key=i.guildId+":"+user.id, store=readWarnings();
+    if (isClear) { const count=(store[key]||[]).length; delete store[key]; writeWarnings(store); await alert(i.guild,"Warnings cleared",i.user.tag+" cleared "+count+" warning(s) for "+user.tag+".",0x22C55E); return i.reply({content:"💜 Cleared "+count+" warning(s) for "+user+".",ephemeral:true}); }
+    if (isWarnings) { const list=store[key]||[]; const desc=list.slice(-10).reverse().map((w,n)=>"**"+(n+1)+".** "+w.reason+"\nBy <@"+w.moderator+"> • <t:"+Math.floor(new Date(w.date).getTime()/1000)+":R>").join("\n\n"); return i.reply({embeds:[embed("Warning history • "+user.tag,desc||"No warnings recorded.")],ephemeral:true}); }
+    const reason=i.options.getString("reason",true);
+    if (user.bot || user.id===i.user.id) return i.reply({content:"You cannot warn yourself or a bot.",ephemeral:true});
+    if (!store[key]) store[key]=[];
+    store[key].push({reason,moderator:i.user.id,date:new Date().toISOString()});
+    writeWarnings(store);
+    await alert(i.guild,"Member warned", "Moderator: "+i.user.tag+"\nMember: "+user.tag+" ("+user.id+")\nReason: "+reason,0xF59E0B);
+    return i.reply({embeds:[embed("⚠️ Member warning issued",user+" has received a formal warning.\n**Reason:** "+reason)],ephemeral:true});
+  }
   if (i.commandName === "security-setup") return i.reply({ ephemeral: true, embeds: [embed("CW Security setup", "Protection active: anti-spam, suspicious-message checks, anti-nuke monitoring and new-account alerts.\n\nSet LOG_CHANNEL_ID in Render to your private log channel and OWNER_IDS to trusted user IDs.\n\nRequired bot permissions: View Audit Log, Moderate Members, Manage Messages, Manage Channels, View Channels and Send Messages. Keep the bot role above roles it may timeout.")] });
   if (i.commandName === "security-status") return i.reply({ ephemeral: true, embeds: [embed("CW Security status", "Status: Online\nGuild: " + i.guild.name + "\nAlerts this session: " + alerts + "\nLast alert: " + lastAlert + "\nAnti-spam: Active\nScam checks: Active\nAnti-nuke monitoring: Active\nManual lockdown: Available", 0x22C55E)] });
   if (["security-report", "security-logs"].includes(i.commandName)) {
