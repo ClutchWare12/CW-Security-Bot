@@ -202,13 +202,16 @@ function startDashboard() {
     if (![ "lock", "unlock" ].includes(action)) return res.status(400).json({ error: "Choose lock or unlock." });
     const parts = readSignedCookie(req, cookieName);
     const userId = parts?.[1];
-    if (!userId || (!trusted.has(userId) && !staffRoles.size)) {
-      const guild = client.guilds.cache.get(process.env.GUILD_ID);
-      const member = guild ? await guild.members.fetch(userId).catch(() => null) : null;
-      if (!member?.permissions.has(PermissionFlagsBits.Administrator) && !member?.roles.cache.some(r => staffRoles.has(r.id))) return res.status(403).json({ error: "Administrator permission required for emergency lockdown controls." });
-    }
     const guild = client.guilds.cache.get(process.env.GUILD_ID);
     if (!guild || !client.isReady()) return res.status(503).json({ error: "Discord bot is not connected." });
+    if (!userId) return res.status(401).json({ error: "Please sign in again." });
+    const member = await guild.members.fetch(userId).catch(() => null);
+    const isAdmin = Boolean(member?.permissions.has(PermissionFlagsBits.Administrator));
+    const isOwner = trusted.has(userId);
+    const hasApprovedStaffRole = Boolean(member?.roles.cache.some(role => staffRoles.has(role.id)));
+    if (!member || !(isAdmin || isOwner || hasApprovedStaffRole)) {
+      return res.status(403).json({ error: "Administrator or approved ClutchWare staff access required." });
+    }
     try {
       const changed = await setGuildLockdown(guild, action);
       await alert(guild, "Dashboard lockdown " + action, "Triggered from the CW Security Dashboard by Discord user " + userId + ". Updated " + changed + " text channels.", 0xF59E0B);
