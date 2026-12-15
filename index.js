@@ -84,13 +84,26 @@ const commands = [
   new SlashCommandBuilder().setName("kick").setDescription("Kick a member from the server").addUserOption(o => o.setName("user").setDescription("Member to kick").setRequired(true)).addStringOption(o => o.setName("reason").setDescription("Reason").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.KickMembers),
   new SlashCommandBuilder().setName("ban").setDescription("Ban a member from the server").addUserOption(o => o.setName("user").setDescription("Member to ban").setRequired(true)).addStringOption(o => o.setName("reason").setDescription("Reason").setMaxLength(400)).addIntegerOption(o => o.setName("delete_days").setDescription("Delete recent message history (0–7 days)").setMinValue(0).setMaxValue(7)).setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
   new SlashCommandBuilder().setName("purge").setDescription("Bulk delete recent messages").addIntegerOption(o => o.setName("amount").setDescription("Number of messages (1–100)").setMinValue(1).setMaxValue(100).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
-  new SlashCommandBuilder().setName("slowmode").setDescription("Set this channel's slowmode").addIntegerOption(o => o.setName("seconds").setDescription("Delay in seconds (0–21600)").setMinValue(0).setMaxValue(21600).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+  new SlashCommandBuilder().setName("slowmode").setDescription("Set this channel's slowmode").addIntegerOption(o => o.setName("seconds").setDescription("Delay in seconds (0–21600)").setMinValue(0).setMaxValue(21600).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder().setName("security-report").setDescription("View the latest ClutchWare security alerts").setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+  new SlashCommandBuilder().setName("security-logs").setDescription("View recent security log events").setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
 ].map(c => c.toJSON());
 
 client.on("interactionCreate", async i => {
   if (!i.isChatInputCommand()) return;
   if (i.commandName === "security-setup") return i.reply({ ephemeral: true, embeds: [embed("CW Security setup", "Protection active: anti-spam, suspicious-message checks, anti-nuke monitoring and new-account alerts.\n\nSet LOG_CHANNEL_ID in Render to your private log channel and OWNER_IDS to trusted user IDs.\n\nRequired bot permissions: View Audit Log, Moderate Members, Manage Messages, Manage Channels, View Channels and Send Messages. Keep the bot role above roles it may timeout.")] });
   if (i.commandName === "security-status") return i.reply({ ephemeral: true, embeds: [embed("CW Security status", "Status: Online\nGuild: " + i.guild.name + "\nAlerts this session: " + alerts + "\nLast alert: " + lastAlert + "\nAnti-spam: Active\nScam checks: Active\nAnti-nuke monitoring: Active\nManual lockdown: Available", 0x22C55E)] });
+  if (["security-report", "security-logs"].includes(i.commandName)) {
+    const recent = alertHistory.slice(-15).reverse();
+    const description = recent.map((item, index) => {
+      const timestamp = Math.floor(new Date(item.time).getTime() / 1000);
+      return "**" + (index + 1) + ". " + String(item.title).slice(0, 150) + "**\n" +
+        String(item.description).slice(0, 350) + "\n<t:" + timestamp + ":R>";
+    }).join("\n\n");
+    const report = embed("Recent security events", description || "No security alerts have been recorded during this bot session.");
+    report.setFooter({ text: "CLUTCHWARE SECURITY • Latest 15 events • Session-only history" });
+    return i.reply({ ephemeral: true, embeds: [report] });
+  }
   if (["timeout", "untimeout", "kick", "ban", "purge", "slowmode"].includes(i.commandName)) {
     const command = i.commandName;
     const requiredPermission = {
