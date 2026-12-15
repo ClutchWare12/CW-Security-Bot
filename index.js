@@ -17,7 +17,7 @@ function loadSecuritySettings() {
   try { return JSON.parse(fs.readFileSync(SECURITY_SETTINGS_FILE,"utf8")); } catch { return {}; }
 }
 const savedSettings=loadSecuritySettings();
-const securitySettings={antiSpam:savedSettings.antiSpam!==false,antiScam:savedSettings.antiScam!==false,antiNuke:savedSettings.antiNuke!==false};
+const securitySettings={antiSpam:savedSettings.antiSpam!==false,antiScam:savedSettings.antiScam!==false,antiNuke:savedSettings.antiNuke!==false,antiLink:savedSettings.antiLink===true,antiInvite:savedSettings.antiInvite!==false};
 function saveSecuritySettings() { fs.writeFileSync(SECURITY_SETTINGS_FILE,JSON.stringify(securitySettings,null,2)); }
 let alerts = 0, lastAlert = "None";
 
@@ -81,6 +81,8 @@ client.on("messageCreate", async m => {
   const recent = (spam.get(key) || []).filter(t => now - t < 7000); recent.push(now); spam.set(key, recent);
   const privileged = m.member?.permissions.has(PermissionFlagsBits.ManageMessages) || safe(m.author.id);
   if (securitySettings.antiSpam && !privileged && recent.length >= 7) { await m.member?.timeout(60000, "CW Security: message flood").catch(() => {}); await alert(m.guild, "Message flood", m.author.tag + " sent " + recent.length + " messages in 7 seconds."); spam.set(key, []); return; }
+  if (!privileged && securitySettings.antiInvite && /(?:discord\.gg\/|discord(?:app)?\.com\/invite\/)/i.test(m.content)) { await m.delete().catch(() => {}); await alert(m.guild, "Invite link removed", "A Discord invite from " + m.author.tag + " was removed in #" + m.channel.name + ".", 0xF59E0B); return; }
+  if (!privileged && securitySettings.antiLink && /https?:\/\//i.test(m.content)) { await m.delete().catch(() => {}); await alert(m.guild, "External link removed", "A link from " + m.author.tag + " was removed in #" + m.channel.name + ".", 0xF59E0B); return; }
   if (securitySettings.antiScam && !privileged && scam.some(p => p.test(m.content))) { await m.delete().catch(() => {}); await alert(m.guild, "Suspicious message removed", "A scam / invite pattern from " + m.author.tag + " was removed in #" + m.channel.name + ".", 0xF59E0B); }
 });
 
@@ -106,6 +108,8 @@ const commands = [
   new SlashCommandBuilder().setName("anti-scam").setDescription("Enable or disable scam message filtering").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   new SlashCommandBuilder().setName("anti-nuke").setDescription("Enable or disable anti-nuke monitoring").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   new SlashCommandBuilder().setName("anti-raid").setDescription("Enable or disable destructive-action raid monitoring").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("anti-link").setDescription("Enable or disable external link filtering").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("anti-invite").setDescription("Enable or disable Discord invite filtering").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 ].map(c => c.toJSON());
 
 const WARNINGS_FILE = process.env.WARNINGS_FILE || path.join(__dirname, "cw-warnings.json");
@@ -139,10 +143,10 @@ client.on("interactionCreate", async i => {
     await alert(i.guild,"Member warned", "Moderator: "+i.user.tag+"\nMember: "+user.tag+" ("+user.id+")\nReason: "+reason,0xF59E0B);
     return i.reply({embeds:[embed("⚠️ Member warning issued",user+" has received a formal warning.\n**Reason:** "+reason)],ephemeral:true});
   }
-  if (["anti-spam","anti-scam","anti-nuke","anti-raid"].includes(i.commandName)) {
+  if (["anti-spam","anti-scam","anti-nuke","anti-raid","anti-link","anti-invite"].includes(i.commandName)) {
     if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator)) return i.reply({content:"Administrator permission is required.",ephemeral:true});
     const enabled=i.options.getString("state",true)==="on";
-    const setting=i.commandName==="anti-spam"?"antiSpam":i.commandName==="anti-scam"?"antiScam":"antiNuke";
+    const setting=({"anti-spam":"antiSpam","anti-scam":"antiScam","anti-nuke":"antiNuke","anti-raid":"antiNuke","anti-link":"antiLink","anti-invite":"antiInvite"})[i.commandName];
     securitySettings[setting]=enabled;
     saveSecuritySettings();
     return i.reply({content:"💜 "+i.commandName+" protection is now **"+(enabled?"ENABLED":"DISABLED")+"**. This setting is saved on the host.",ephemeral:true});
