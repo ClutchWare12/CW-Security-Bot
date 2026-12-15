@@ -149,7 +149,7 @@ function startDashboard() {
     if (recent.length >= 20) return res.status(429).send("Too many sign-in attempts. Try again later.");
     recent.push(now); attempts.set(ip, recent);
     const state = crypto.randomBytes(24).toString("hex");
-    setCookie(res, stateCookie, state, { maxAge: 10 * 60 * 1000 });
+    setCookie(res, stateCookie, state + "." + sign(state), { maxAge: 10 * 60 * 1000 });
     const params = new URLSearchParams({ client_id: process.env.CLIENT_ID, redirect_uri: baseUrl + "/auth/discord/callback", response_type: "code", scope: "identify guilds guilds.members.read", state, prompt: "consent" });
     res.redirect("https://discord.com/oauth2/authorize?" + params.toString());
   });
