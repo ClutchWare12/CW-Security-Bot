@@ -78,13 +78,78 @@ client.on("messageCreate", async m => {
 const commands = [
   new SlashCommandBuilder().setName("security-setup").setDescription("Show security setup checklist").setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   new SlashCommandBuilder().setName("security-status").setDescription("Show security status").setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
-  new SlashCommandBuilder().setName("lockdown").setDescription("Lock or unlock text channels").addStringOption(o => o.setName("action").setDescription("Choose lock or unlock").setRequired(true).addChoices({ name: "Lock", value: "lock" }, { name: "Unlock", value: "unlock" })).setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  new SlashCommandBuilder().setName("lockdown").setDescription("Lock or unlock text channels").addStringOption(o => o.setName("action").setDescription("Choose lock or unlock").setRequired(true).addChoices({ name: "Lock", value: "lock" }, { name: "Unlock", value: "unlock" })).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("timeout").setDescription("Timeout a member").addUserOption(o => o.setName("user").setDescription("Member to timeout").setRequired(true)).addIntegerOption(o => o.setName("minutes").setDescription("Duration in minutes (1–10080)").setMinValue(1).setMaxValue(10080).setRequired(true)).addStringOption(o => o.setName("reason").setDescription("Reason for the timeout").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+  new SlashCommandBuilder().setName("untimeout").setDescription("Remove a member timeout").addUserOption(o => o.setName("user").setDescription("Member to untimeout").setRequired(true)).addStringOption(o => o.setName("reason").setDescription("Reason").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+  new SlashCommandBuilder().setName("kick").setDescription("Kick a member from the server").addUserOption(o => o.setName("user").setDescription("Member to kick").setRequired(true)).addStringOption(o => o.setName("reason").setDescription("Reason").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.KickMembers),
+  new SlashCommandBuilder().setName("ban").setDescription("Ban a member from the server").addUserOption(o => o.setName("user").setDescription("Member to ban").setRequired(true)).addStringOption(o => o.setName("reason").setDescription("Reason").setMaxLength(400)).addIntegerOption(o => o.setName("delete_days").setDescription("Delete recent message history (0–7 days)").setMinValue(0).setMaxValue(7)).setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+  new SlashCommandBuilder().setName("purge").setDescription("Bulk delete recent messages").addIntegerOption(o => o.setName("amount").setDescription("Number of messages (1–100)").setMinValue(1).setMaxValue(100).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
+  new SlashCommandBuilder().setName("slowmode").setDescription("Set this channel's slowmode").addIntegerOption(o => o.setName("seconds").setDescription("Delay in seconds (0–21600)").setMinValue(0).setMaxValue(21600).setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
 ].map(c => c.toJSON());
 
 client.on("interactionCreate", async i => {
   if (!i.isChatInputCommand()) return;
   if (i.commandName === "security-setup") return i.reply({ ephemeral: true, embeds: [embed("CW Security setup", "Protection active: anti-spam, suspicious-message checks, anti-nuke monitoring and new-account alerts.\n\nSet LOG_CHANNEL_ID in Render to your private log channel and OWNER_IDS to trusted user IDs.\n\nRequired bot permissions: View Audit Log, Moderate Members, Manage Messages, Manage Channels, View Channels and Send Messages. Keep the bot role above roles it may timeout.")] });
   if (i.commandName === "security-status") return i.reply({ ephemeral: true, embeds: [embed("CW Security status", "Status: Online\nGuild: " + i.guild.name + "\nAlerts this session: " + alerts + "\nLast alert: " + lastAlert + "\nAnti-spam: Active\nScam checks: Active\nAnti-nuke monitoring: Active\nManual lockdown: Available", 0x22C55E)] });
+  if (["timeout", "untimeout", "kick", "ban", "purge", "slowmode"].includes(i.commandName)) {
+    const command = i.commandName;
+    const requiredPermission = {
+      timeout: PermissionFlagsBits.ModerateMembers,
+      untimeout: PermissionFlagsBits.ModerateMembers,
+      kick: PermissionFlagsBits.KickMembers,
+      ban: PermissionFlagsBits.BanMembers,
+      purge: PermissionFlagsBits.ManageMessages,
+      slowmode: PermissionFlagsBits.ManageChannels
+    }[command];
+    if (!i.memberPermissions?.has(requiredPermission)) return i.reply({ content: "You don't have permission to use this command.", ephemeral: true });
+    await i.deferReply({ ephemeral: true });
+    try {
+      if (command === "purge") {
+        const amount = i.options.getInteger("amount", true);
+        const deleted = await i.channel.bulkDelete(amount, true);
+        await i.editReply("💜 Deleted " + deleted.size + " recent messages. Messages older than 14 days cannot be bulk-deleted.");
+        await alert(i.guild, "Messages purged", i.user.tag + " deleted " + deleted.size + " messages in #" + i.channel.name + ".", 0x8B5CF6);
+        return;
+      }
+      if (command === "slowmode") {
+        const seconds = i.options.getInteger("seconds", true);
+        await i.channel.setRateLimitPerUser(seconds, "CW Security slowmode set by " + i.user.tag);
+        await i.editReply(seconds ? "💜 Slowmode set to " + seconds + " seconds." : "💜 Slowmode disabled.");
+        await alert(i.guild, "Slowmode changed", i.user.tag + " set #" + i.channel.name + " slowmode to " + seconds + " seconds.", 0x8B5CF6);
+        return;
+      }
+      const user = i.options.getUser("user", true);
+      const reason = (i.options.getString("reason") || "No reason provided").slice(0, 400);
+      if (user.id === i.user.id) return i.editReply("You cannot apply this action to yourself.");
+      if (user.id === client.user.id) return i.editReply("I cannot apply this action to myself.");
+      const member = await i.guild.members.fetch(user.id).catch(() => null);
+      if (command === "ban") {
+        const days = i.options.getInteger("delete_days") || 0;
+        await i.guild.members.ban(user.id, { reason: reason + " • Moderator: " + i.user.tag, deleteMessageSeconds: days * 86400 });
+        await i.editReply("💜 Banned **" + user.tag + "**. Reason: " + reason);
+      } else {
+        if (!member) return i.editReply("That user is not currently a member of this server.");
+        if (!member.manageable) return i.editReply("I cannot moderate that member. Check my role position and permissions.");
+        if (command === "timeout") {
+          const minutes = i.options.getInteger("minutes", true);
+          await member.timeout(minutes * 60000, reason + " • Moderator: " + i.user.tag);
+          await i.editReply("💜 Timed out **" + user.tag + "** for " + minutes + " minute(s). Reason: " + reason);
+        } else if (command === "untimeout") {
+          if (!member.isCommunicationDisabled()) return i.editReply("That member is not currently timed out.");
+          await member.timeout(null, reason + " • Moderator: " + i.user.tag);
+          await i.editReply("💜 Removed timeout for **" + user.tag + "**.");
+        } else {
+          await member.kick(reason + " • Moderator: " + i.user.tag);
+          await i.editReply("💜 Kicked **" + user.tag + "**. Reason: " + reason);
+        }
+      }
+      await alert(i.guild, "Moderation action: " + command, "Moderator: " + i.user.tag + "\nTarget: " + user.tag + " (" + user.id + ")\nReason: " + reason, 0x8B5CF6);
+    } catch (error) {
+      console.error("Security moderation command failed:", error);
+      await i.editReply("The action failed. Check my permissions, role position and the target member's role.");
+    }
+    return;
+  }
   if (i.commandName === "lockdown") {
     if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator)) return i.reply({ ephemeral: true, content: "Administrator permission required." });
     const action = i.options.getString("action", true);
