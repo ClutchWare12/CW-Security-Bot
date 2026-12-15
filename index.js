@@ -155,6 +155,8 @@ client.on("interactionCreate", async i => {
     const report = [
       "**Message flood protection:** "+(securitySettings.antiSpam?"Active":"Disabled")+" (7 messages / 7 seconds; 60-second timeout)",
       "**Scam pattern filter:** "+(securitySettings.antiScam?"Active":"Disabled")+" (suspicious Nitro, gift, impersonation and invite patterns)",
+      "**Discord invite filter:** "+(securitySettings.antiInvite?"Active":"Disabled"),
+      "**External link filter:** "+(securitySettings.antiLink?"Active":"Disabled"),
       "**Anti-nuke monitoring:** "+(securitySettings.antiNuke?"Active":"Disabled")+" (channel deletes, role deletes, bans and kicks)",
       "**New-account alert:** Active (accounts younger than 3 days)",
       "**Webhook change alert:** Active",
