@@ -91,7 +91,9 @@ const commands = [
   new SlashCommandBuilder().setName("warn").setDescription("Issue a formal warning to a member").addUserOption(o=>o.setName("user").setDescription("Member to warn").setRequired(true)).addStringOption(o=>o.setName("reason").setDescription("Reason for warning").setRequired(true).setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
   new SlashCommandBuilder().setName("warnings").setDescription("View a member's warning history").addUserOption(o=>o.setName("user").setDescription("Member to inspect").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
   new SlashCommandBuilder().setName("clear-warnings").setDescription("Clear a member's warning history").addUserOption(o=>o.setName("user").setDescription("Member whose warnings to clear").setRequired(true)).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
-  new SlashCommandBuilder().setName("unban").setDescription("Remove a server ban by user ID").addStringOption(o=>o.setName("user_id").setDescription("Discord user ID").setRequired(true)).addStringOption(o=>o.setName("reason").setDescription("Reason for unban").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
+  new SlashCommandBuilder().setName("unban").setDescription("Remove a server ban by user ID").addStringOption(o=>o.setName("user_id").setDescription("Discord user ID").setRequired(true)).addStringOption(o=>o.setName("reason").setDescription("Reason for unban").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+  new SlashCommandBuilder().setName("security-config").setDescription("View the active ClutchWare security configuration").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("security-clear-alerts").setDescription("Clear this session's alert history").setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
 ].map(c => c.toJSON());
 
 const WARNINGS_FILE = process.env.WARNINGS_FILE || path.join(__dirname, "cw-warnings.json");
@@ -124,6 +126,28 @@ client.on("interactionCreate", async i => {
     writeWarnings(store);
     await alert(i.guild,"Member warned", "Moderator: "+i.user.tag+"\nMember: "+user.tag+" ("+user.id+")\nReason: "+reason,0xF59E0B);
     return i.reply({embeds:[embed("⚠️ Member warning issued",user+" has received a formal warning.\n**Reason:** "+reason)],ephemeral:true});
+  }
+  if (i.commandName === "security-config") {
+    const report = [
+      "**Message flood protection:** Active (7 messages / 7 seconds; 60-second timeout)",
+      "**Scam pattern filter:** Active (suspicious Nitro, gift, impersonation and invite patterns)",
+      "**Anti-nuke monitoring:** Active (channel deletes, role deletes, bans and kicks)",
+      "**New-account alert:** Active (accounts younger than 3 days)",
+      "**Webhook change alert:** Active",
+      "**Emergency lockdown:** Available through /lockdown",
+      "**Alert destination:** " + (logId ? "<#" + logId + ">" : "Server system channel"),
+      "**Trusted owner IDs:** " + trusted.size,
+      "",
+      "Some detections are pattern-based and are not a guarantee against every scam or raid."
+    ].join("\n");
+    return i.reply({ephemeral:true,embeds:[embed("CW SECURITY CONFIGURATION",report,0x8B5CF6)]});
+  }
+  if (i.commandName === "security-clear-alerts") {
+    const removed=alertHistory.length;
+    alertHistory.length=0;
+    alerts=0;
+    lastAlert="None";
+    return i.reply({content:"💜 Cleared "+removed+" security alert(s) from this bot session. This does not delete Discord messages in the log channel.",ephemeral:true});
   }
   if (i.commandName === "security-setup") return i.reply({ ephemeral: true, embeds: [embed("CW Security setup", "Protection active: anti-spam, suspicious-message checks, anti-nuke monitoring and new-account alerts.\n\nSet LOG_CHANNEL_ID in Render to your private log channel and OWNER_IDS to trusted user IDs.\n\nRequired bot permissions: View Audit Log, Moderate Members, Manage Messages, Manage Channels, View Channels and Send Messages. Keep the bot role above roles it may timeout.")] });
   if (i.commandName === "security-status") return i.reply({ ephemeral: true, embeds: [embed("CW Security status", "Status: Online\nGuild: " + i.guild.name + "\nAlerts this session: " + alerts + "\nLast alert: " + lastAlert + "\nAnti-spam: Active\nScam checks: Active\nAnti-nuke monitoring: Active\nManual lockdown: Available", 0x22C55E)] });
