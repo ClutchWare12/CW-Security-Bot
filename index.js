@@ -100,21 +100,28 @@ function startDashboard() {
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "10kb" }));
   const sessionSecret = process.env.DASHBOARD_SESSION_SECRET || "";
-  const dashboardUser = process.env.DASHBOARD_USERNAME || "";
-  const dashboardPassword = process.env.DASHBOARD_PASSWORD || "";
   const cookieName = "cw_staff_session";
+  const stateCookie = "cw_oauth_state";
   const attempts = new Map();
+  const baseUrl = (process.env.DASHBOARD_BASE_URL || "").replace(/\/+$/, "");
+  const staffRoles = new Set((process.env.STAFF_ROLE_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
 
   function sign(value) { return crypto.createHmac("sha256", sessionSecret).update(value).digest("hex"); }
-  function makeSession() { const payload = String(Date.now() + 8 * 60 * 60 * 1000) + "." + crypto.randomBytes(18).toString("hex"); return payload + "." + sign(payload); }
+  function makeSession(userId) {
+    const payload = [String(Date.now() + 8 * 60 * 60 * 1000), userId, crypto.randomBytes(18).toString("hex")].join(".");
+    return payload + "." + sign(payload);
+  }
+  function readSignedCookie(req, name) {
+    const raw = (req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith(name + "="))?.slice(name.length + 1);
+    if (!raw || !sessionSecret) return null;
+    const parts = raw.split("."), payload = parts.slice(0, -1).join("."), actual = parts[parts.length - 1];
+    if (parts.length < 2 || actual.length !== sign(payload).length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(sign(payload)))) return null;
+    return parts;
+  }
   function validSession(req) {
-    if (!sessionSecret) return false;
-    const raw = (req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
-    if (!raw) return false;
-    const parts = raw.split("."), payload = parts.slice(0, 2).join(".");
-    if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || Number(parts[0]) < Date.now()) return false;
-    const expected = sign(payload), actual = parts[2];
-    return actual.length === expected.length && crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
+    const parts = readSignedCookie(req, cookieName);
+    return Boolean(parts && /^\d+$/.test(parts[0]) && Number(parts[0]) > Date.now() && parts[1]);
   }
   function sameOrigin(req, res, next) {
     const origin = req.get("origin");
@@ -124,24 +131,67 @@ function startDashboard() {
     }
     next();
   }
-  function auth(req, res, next) { if (!validSession(req)) return res.status(401).json({ error: "Staff login required." }); next(); }
+  function auth(req, res, next) { if (!validSession(req)) return res.status(401).json({ error: "Staff Discord sign-in required." }); next(); }
+  function setCookie(res, name, value, options = {}) {
+    res.cookie(name, value, { httpOnly: true, secure: true, sameSite: "lax", maxAge: options.maxAge || 10 * 60 * 1000, path: "/" });
+  }
+  async function discordRequest(url, options = {}) {
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || "Discord authentication failed.");
+    return data;
+  }
   app.get("/healthz", (_req, res) => res.status(200).send("CW Security online"));
   app.get("/", (_req, res) => res.sendFile(path.join(__dirname, "dashboard.html")));
-  app.post("/api/login", sameOrigin, (req, res) => {
-    if (!dashboardUser || !dashboardPassword || sessionSecret.length < 32) return res.status(503).json({ error: "Dashboard login is not configured. Add the three dashboard environment variables in Render." });
+  app.get("/api/auth/discord", (req, res) => {
+    if (!process.env.CLIENT_ID || !process.env.DISCORD_CLIENT_SECRET || !baseUrl || sessionSecret.length < 32) return res.status(503).send("Dashboard Discord login is not configured. Add DISCORD_CLIENT_SECRET, DASHBOARD_BASE_URL and DASHBOARD_SESSION_SECRET in Render.");
     const ip = req.ip || "unknown", now = Date.now(), recent = (attempts.get(ip) || []).filter(t => now - t < 10 * 60 * 1000);
-    if (recent.length >= 8) return res.status(429).json({ error: "Too many sign-in attempts. Try again in 10 minutes." });
-    const username = String(req.body?.username || ""), password = String(req.body?.password || "");
-    const equal = (a, b) => { const aa = Buffer.from(a), bb = Buffer.from(b); return aa.length === bb.length && crypto.timingSafeEqual(aa, bb); };
-    if (!equal(username, dashboardUser) || !equal(password, dashboardPassword)) {
-      recent.push(now); attempts.set(ip, recent);
-      return res.status(401).json({ error: "Incorrect username or password." });
-    }
-    attempts.delete(ip);
-    res.cookie(cookieName, makeSession(), { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", maxAge: 8 * 60 * 60 * 1000, path: "/" });
-    return res.json({ ok: true });
+    if (recent.length >= 20) return res.status(429).send("Too many sign-in attempts. Try again later.");
+    recent.push(now); attempts.set(ip, recent);
+    const state = crypto.randomBytes(24).toString("hex");
+    setCookie(res, stateCookie, state, { maxAge: 10 * 60 * 1000 });
+    const params = new URLSearchParams({ client_id: process.env.CLIENT_ID, redirect_uri: baseUrl + "/auth/discord/callback", response_type: "code", scope: "identify guilds guilds.members.read", state, prompt: "consent" });
+    res.redirect("https://discord.com/oauth2/authorize?" + params.toString());
   });
-  app.post("/api/logout", sameOrigin, auth, (_req, res) => { res.clearCookie(cookieName, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/" }); res.json({ ok: true }); });
+  app.get("/auth/discord/callback", async (req, res) => {
+    try {
+      if (!req.query.code || !req.query.state) return res.redirect("/?auth=cancelled");
+      const stateParts = readSignedCookie(req, stateCookie);
+      const state = stateParts?.[0];
+      if (!state || state !== req.query.state) return res.status(403).send("Invalid sign-in state. Please return to the dashboard and try again.");
+      res.clearCookie(stateCookie, { httpOnly: true, secure: true, sameSite: "lax", path: "/" });
+      const tokenBody = new URLSearchParams({ client_id: process.env.CLIENT_ID, client_secret: process.env.DISCORD_CLIENT_SECRET, grant_type: "authorization_code", code: String(req.query.code), redirect_uri: baseUrl + "/auth/discord/callback" });
+      const token = await discordRequest("https://discord.com/api/oauth2/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: tokenBody });
+      const headers = { Authorization: "Bearer " + token.access_token };
+      const [user, guilds, member] = await Promise.all([
+        discordRequest("https://discord.com/api/users/@me", { headers }),
+        discordRequest("https://discord.com/api/users/@me/guilds", { headers }),
+        discordRequest("https://discord.com/api/users/@me/guilds/" + process.env.GUILD_ID + "/member", { headers })
+      ]);
+      const guild = guilds.find(g => g.id === process.env.GUILD_ID);
+      const isAdmin = Boolean(guild && (BigInt(guild.permissions || "0") & 8n) === 8n);
+      const isTrusted = trusted.has(user.id);
+      const hasStaffRole = Array.isArray(member.roles) && member.roles.some(roleId => staffRoles.has(roleId));
+      if (!guild || !(isAdmin || isTrusted || hasStaffRole)) {
+        console.warn("[CW DASHBOARD] Access denied for Discord user " + user.id);
+        return res.status(403).send("Access denied. This dashboard is only for ClutchWare administrators and approved staff. Ask the server owner to add your Discord user ID to OWNER_IDS or your staff role ID to STAFF_ROLE_IDS.");
+      }
+      res.cookie(cookieName, makeSession(user.id), { httpOnly: true, secure: true, sameSite: "strict", maxAge: 8 * 60 * 60 * 1000, path: "/" });
+      console.log("[CW DASHBOARD] Staff login: " + user.username + " (" + user.id + ")");
+      res.redirect("/");
+    } catch (error) {
+      console.error("Discord dashboard login failed:", error);
+      res.status(500).send("Discord sign-in could not be completed. Check the Render logs and OAuth configuration.");
+    }
+  });
+  app.post("/api/logout", sameOrigin, auth, (_req, res) => {
+    res.clearCookie(cookieName, { httpOnly: true, secure: true, sameSite: "strict", path: "/" });
+    res.json({ ok: true });
+  });
+  app.get("/api/me", auth, (req, res) => {
+    const parts = readSignedCookie(req, cookieName);
+    res.json({ ok: true, userId: parts?.[1] || null });
+  });
   app.get("/api/status", auth, async (_req, res) => {
     const guild = client.guilds.cache.get(process.env.GUILD_ID) || await client.guilds.fetch(process.env.GUILD_ID).catch(() => null);
     res.json({ online: client.isReady(), alertsCount: alerts, lastAlert, guild: guild ? { id: guild.id, name: guild.name, memberCount: guild.memberCount } : null });
@@ -149,19 +199,25 @@ function startDashboard() {
   app.get("/api/alerts", auth, (_req, res) => res.json({ alerts: alertHistory }));
   app.post("/api/lockdown", sameOrigin, auth, async (req, res) => {
     const action = req.body?.action;
-    if (!["lock", "unlock"].includes(action)) return res.status(400).json({ error: "Choose lock or unlock." });
+    if (![ "lock", "unlock" ].includes(action)) return res.status(400).json({ error: "Choose lock or unlock." });
+    const parts = readSignedCookie(req, cookieName);
+    const userId = parts?.[1];
+    if (!userId || (!trusted.has(userId) && !staffRoles.size)) {
+      const guild = client.guilds.cache.get(process.env.GUILD_ID);
+      const member = guild ? await guild.members.fetch(userId).catch(() => null) : null;
+      if (!member?.permissions.has(PermissionFlagsBits.Administrator) && !member?.roles.cache.some(r => staffRoles.has(r.id))) return res.status(403).json({ error: "Administrator permission required for emergency lockdown controls." });
+    }
     const guild = client.guilds.cache.get(process.env.GUILD_ID);
     if (!guild || !client.isReady()) return res.status(503).json({ error: "Discord bot is not connected." });
     try {
       const changed = await setGuildLockdown(guild, action);
-      await alert(guild, "Dashboard lockdown " + action, "Triggered from the CW Security Dashboard. Updated " + changed + " text channels.", 0xF59E0B);
+      await alert(guild, "Dashboard lockdown " + action, "Triggered from the CW Security Dashboard by Discord user " + userId + ". Updated " + changed + " text channels.", 0xF59E0B);
       res.json({ ok: true, message: (action === "lock" ? "Lockdown enabled. " : "Lockdown lifted. ") + changed + " channels updated." });
     } catch (error) { console.error("Dashboard lockdown failed:", error); res.status(500).json({ error: "Could not complete lockdown. Check bot permissions." }); }
   });
   const port = Number(process.env.PORT || 3000);
   app.listen(port, "0.0.0.0", () => console.log("CW Security Dashboard listening on port " + port));
 }
-
 client.once("ready", async () => {
   console.log("CW SECURITY BOT ONLINE as " + client.user.tag);
   const rest = new REST({ version: "10" }).setToken(process.env.BOT_TOKEN);
