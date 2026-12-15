@@ -12,6 +12,13 @@ const logId = process.env.LOG_CHANNEL_ID || "";
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent], partials: [Partials.Channel, Partials.Message, Partials.GuildMember] });
 const spam = new Map(), actions = new Map(), locked = new Map();
 const alertHistory = [];
+const SECURITY_SETTINGS_FILE = path.join(__dirname, "cw-security-settings.json");
+function loadSecuritySettings() {
+  try { return JSON.parse(fs.readFileSync(SECURITY_SETTINGS_FILE,"utf8")); } catch { return {}; }
+}
+const savedSettings=loadSecuritySettings();
+const securitySettings={antiSpam:savedSettings.antiSpam!==false,antiScam:savedSettings.antiScam!==false,antiNuke:savedSettings.antiNuke!==false};
+function saveSecuritySettings() { fs.writeFileSync(SECURITY_SETTINGS_FILE,JSON.stringify(securitySettings,null,2)); }
 let alerts = 0, lastAlert = "None";
 
 const embed = (title, description, color = 0x8B5CF6) => new EmbedBuilder().setColor(color).setTitle(title).setDescription(description).setTimestamp();
@@ -25,7 +32,7 @@ async function alert(guild, title, description, color = 0xEF4444) {
 }
 function safe(id) { return trusted.has(id) || id === client.user?.id; }
 async function executor(guild, type) { await new Promise(r => setTimeout(r, 900)); const logs = await guild.fetchAuditLogs({ type, limit: 3 }).catch(() => null); return logs?.entries.find(e => Date.now() - e.createdTimestamp < 15000)?.executor || null; }
-async function watch(guild, type, label, limit) {
+async function watch(guild, type, label, limit) {\n  if (!securitySettings.antiNuke) return;
   const user = await executor(guild, type);
   if (!user || user.bot || safe(user.id)) return;
   const key = guild.id + ":" + user.id + ":" + type, now = Date.now();
@@ -72,8 +79,8 @@ client.on("messageCreate", async m => {
   const key = m.guild.id + ":" + m.author.id, now = Date.now();
   const recent = (spam.get(key) || []).filter(t => now - t < 7000); recent.push(now); spam.set(key, recent);
   const privileged = m.member?.permissions.has(PermissionFlagsBits.ManageMessages) || safe(m.author.id);
-  if (!privileged && recent.length >= 7) { await m.member?.timeout(60000, "CW Security: message flood").catch(() => {}); await alert(m.guild, "Message flood", m.author.tag + " sent " + recent.length + " messages in 7 seconds."); spam.set(key, []); return; }
-  if (!privileged && scam.some(p => p.test(m.content))) { await m.delete().catch(() => {}); await alert(m.guild, "Suspicious message removed", "A scam / invite pattern from " + m.author.tag + " was removed in #" + m.channel.name + ".", 0xF59E0B); }
+  if (securitySettings.antiSpam && !privileged && recent.length >= 7) { await m.member?.timeout(60000, "CW Security: message flood").catch(() => {}); await alert(m.guild, "Message flood", m.author.tag + " sent " + recent.length + " messages in 7 seconds."); spam.set(key, []); return; }
+  if (securitySettings.antiScam && !privileged && scam.some(p => p.test(m.content))) { await m.delete().catch(() => {}); await alert(m.guild, "Suspicious message removed", "A scam / invite pattern from " + m.author.tag + " was removed in #" + m.channel.name + ".", 0xF59E0B); }
 });
 
 const commands = [
@@ -94,6 +101,10 @@ const commands = [
   new SlashCommandBuilder().setName("unban").setDescription("Remove a server ban by user ID").addStringOption(o=>o.setName("user_id").setDescription("Discord user ID").setRequired(true)).addStringOption(o=>o.setName("reason").setDescription("Reason for unban").setMaxLength(400)).setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
   new SlashCommandBuilder().setName("security-config").setDescription("View the active ClutchWare security configuration").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName("security-clear-alerts").setDescription("Clear this session's alert history").setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  new SlashCommandBuilder().setName("anti-spam").setDescription("Enable or disable anti-spam protection").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("anti-scam").setDescription("Enable or disable scam message filtering").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("anti-nuke").setDescription("Enable or disable anti-nuke monitoring").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  new SlashCommandBuilder().setName("anti-raid").setDescription("Enable or disable destructive-action raid monitoring").addStringOption(o=>o.setName("state").setDescription("Protection state").setRequired(true).addChoices({name:"Enable",value:"on"},{name:"Disable",value:"off"})).setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 ].map(c => c.toJSON());
 
 const WARNINGS_FILE = process.env.WARNINGS_FILE || path.join(__dirname, "cw-warnings.json");
@@ -127,11 +138,19 @@ client.on("interactionCreate", async i => {
     await alert(i.guild,"Member warned", "Moderator: "+i.user.tag+"\nMember: "+user.tag+" ("+user.id+")\nReason: "+reason,0xF59E0B);
     return i.reply({embeds:[embed("⚠️ Member warning issued",user+" has received a formal warning.\n**Reason:** "+reason)],ephemeral:true});
   }
+  if (["anti-spam","anti-scam","anti-nuke","anti-raid"].includes(i.commandName)) {
+    if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator)) return i.reply({content:"Administrator permission is required.",ephemeral:true});
+    const enabled=i.options.getString("state",true)==="on";
+    const setting=i.commandName==="anti-spam"?"antiSpam":i.commandName==="anti-scam"?"antiScam":"antiNuke";
+    securitySettings[setting]=enabled;
+    saveSecuritySettings();
+    return i.reply({content:"💜 "+i.commandName+" protection is now **"+(enabled?"ENABLED":"DISABLED")+"**. This setting is saved on the host.",ephemeral:true});
+  }
   if (i.commandName === "security-config") {
     const report = [
-      "**Message flood protection:** Active (7 messages / 7 seconds; 60-second timeout)",
-      "**Scam pattern filter:** Active (suspicious Nitro, gift, impersonation and invite patterns)",
-      "**Anti-nuke monitoring:** Active (channel deletes, role deletes, bans and kicks)",
+      "**Message flood protection:** "+(securitySettings.antiSpam?"Active":"Disabled")+" (7 messages / 7 seconds; 60-second timeout)",
+      "**Scam pattern filter:** "+(securitySettings.antiScam?"Active":"Disabled")+" (suspicious Nitro, gift, impersonation and invite patterns)",
+      "**Anti-nuke monitoring:** "+(securitySettings.antiNuke?"Active":"Disabled")+" (channel deletes, role deletes, bans and kicks)",
       "**New-account alert:** Active (accounts younger than 3 days)",
       "**Webhook change alert:** Active",
       "**Emergency lockdown:** Available through /lockdown",
