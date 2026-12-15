@@ -1,6 +1,6 @@
 # 🛡️ CW Security Bot + CW Security Dashboard
 
-ClutchWare Discord security bot with a private staff dashboard, designed for Render deployment.
+ClutchWare Discord security bot with a private, Discord-authenticated staff dashboard, designed for Render deployment.
 
 ## Included protection
 - Message flood detection and temporary timeouts
@@ -9,29 +9,38 @@ ClutchWare Discord security bot with a private staff dashboard, designed for Ren
 - Alerts for Discord accounts younger than 3 days
 - Administrator-only manual lockdown and unlock
 - Security setup and status slash commands
-- Private dashboard with staff login, live bot/server status and recent security alerts
-- Authenticated emergency lockdown controls from the dashboard
+- Premium black / purple security dashboard with live bot/server status and recent alerts
+- Discord OAuth sign-in with server membership and staff authorization checks
+- Authenticated emergency lockdown controls
 
 ## Render environment variables
 - `BOT_TOKEN` — bot token; keep it private
-- `CLIENT_ID` — `1582449207896444990`
+- `CLIENT_ID` — Discord application ID
 - `GUILD_ID` — ClutchWare server ID
 - `LOG_CHANNEL_ID` — private security log channel ID
-- `OWNER_IDS` — trusted Discord user IDs, separated by commas
-- `DASHBOARD_USERNAME` — staff dashboard username
-- `DASHBOARD_PASSWORD` — long, unique staff dashboard password
+- `OWNER_IDS` — approved staff Discord user IDs, separated by commas
+- `STAFF_ROLE_IDS` — approved Discord staff role IDs, separated by commas
+- `DISCORD_CLIENT_SECRET` — OAuth2 client secret from the Discord Developer Portal
+- `DASHBOARD_BASE_URL` — full public Render service URL, with no trailing slash (for example `https://your-service.onrender.com`)
 - `DASHBOARD_SESSION_SECRET` — random secret of at least 32 characters
 
-Do not commit real credentials to GitHub. Add the dashboard credentials only in Render's Environment settings. Keep the Render service as a Web Service so it can serve the dashboard.
+The dashboard grants access only to a member of the configured ClutchWare server who has Administrator permission, has a role listed in `STAFF_ROLE_IDS`, or has their user ID listed in `OWNER_IDS`. Do not put ordinary member IDs or the bot's token in public files.
+
+## Discord OAuth setup
+In the Discord Developer Portal, open your CW Security Bot application → OAuth2 → General. Copy the Client Secret into Render as `DISCORD_CLIENT_SECRET`. Add this exact redirect URL to OAuth2 Redirects:
+
+`https://YOUR-RENDER-SERVICE.onrender.com/auth/discord/callback`
+
+Replace the hostname with your actual Render service hostname. Set `DASHBOARD_BASE_URL` to that same hostname, without a trailing slash. The application ID remains `CLIENT_ID`.
 
 Build command: `npm install`
 Start command: `npm start`
-Runtime: Node 20 or newer.
+Runtime: Node 20 or newer. Keep the service as a Render Web Service.
 
 ## Dashboard
-Open the Render service URL to access the staff login. The dashboard session expires after 8 hours. The dashboard login is rate-limited and uses an HTTP-only, same-site cookie. Emergency lockdown controls are available only after staff login.
+Open the Render service URL and choose **Continue with Discord**. The dashboard session expires after 8 hours and uses a signed, HTTP-only, secure cookie. Dashboard APIs require a valid staff session. Emergency lockdown controls are restricted to approved staff/admin accounts.
 
-## Discord setup
+## Discord bot setup
 Enable Server Members Intent and Message Content Intent in the Developer Portal. Give the bot View Audit Log, Moderate Members, Manage Messages, Manage Channels, View Channels and Send Messages. Keep the bot's role above the roles it may timeout.
 
 ## Slash commands
@@ -41,4 +50,4 @@ Enable Server Members Intent and Message Content Intent in the Developer Portal.
 - `/lockdown action:unlock`
 
 ## Safety
-Anti-nuke monitoring alerts and attempts to timeout the suspected executor; it does not automatically ban users or delete roles. Lockdown changes @everyone's Send Messages permission in text and announcement channels. Test in a private server before relying on automated moderation. Configure a private log channel and trusted IDs before production use.
+Anti-nuke monitoring alerts and attempts to timeout the suspected executor; it does not automatically ban users or delete roles. Lockdown changes @everyone's Send Messages permission in text and announcement channels. Test in a private server before relying on automated moderation.
