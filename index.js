@@ -12,6 +12,13 @@ const logId = process.env.LOG_CHANNEL_ID || "";
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent], partials: [Partials.Channel, Partials.Message, Partials.GuildMember] });
 const spam = new Map(), actions = new Map(), locked = new Map();
 const alertHistory = [];
+const raidJoins=[];let lastRaidAlert=0;
+const inGuild=g=>g?.id===process.env.GUILD_ID;
+const lockdownFile=path.join(__dirname,"cw-lockdown.json");
+try{for(const [id,value] of JSON.parse(fs.readFileSync(lockdownFile,"utf8")))if(/^\d{17,20}$/.test(id)&&[true,false,null].includes(value))locked.set(id,value)}catch{}
+function saveLockdown(){fs.writeFileSync(lockdownFile+".tmp",JSON.stringify([...locked]));fs.renameSync(lockdownFile+".tmp",lockdownFile)}
+setInterval(()=>{const now=Date.now();for(const map of [spam,actions])for(const [key,times] of map)if(!times.some(t=>now-t<60000))map.delete(key)},60000).unref();
+
 const SECURITY_SETTINGS_FILE = path.join(__dirname, "cw-security-settings.json");
 function loadSecuritySettings() {
   try { return JSON.parse(fs.readFileSync(SECURITY_SETTINGS_FILE,"utf8")); } catch { return {}; }
@@ -21,7 +28,7 @@ const securitySettings={antiSpam:savedSettings.antiSpam!==false,antiScam:savedSe
 function saveSecuritySettings() { fs.writeFileSync(SECURITY_SETTINGS_FILE,JSON.stringify(securitySettings,null,2)); }
 let alerts = 0, lastAlert = "None";
 
-const embed = (title, description, color = 0x8B5CF6) => new EmbedBuilder().setColor(color).setTitle(title).setDescription(description).setTimestamp();
+const embed = (title, description, color = 0x168DFF) => new EmbedBuilder().setColor(color).setTitle(title).setDescription(description).setTimestamp();
 async function log(guild, e) { const ch = logId ? await guild.channels.fetch(logId).catch(() => null) : guild.systemChannel; if (ch?.isTextBased()) await ch.send({ embeds: [e] }).catch(() => {}); }
 async function alert(guild, title, description, color = 0xEF4444) {
   alerts++; lastAlert = new Date().toISOString();
@@ -33,9 +40,9 @@ async function alert(guild, title, description, color = 0xEF4444) {
 function safe(id) { return trusted.has(id) || id === client.user?.id; }
 async function executor(guild, type) { await new Promise(r => setTimeout(r, 900)); const logs = await guild.fetchAuditLogs({ type, limit: 3 }).catch(() => null); return logs?.entries.find(e => Date.now() - e.createdTimestamp < 15000)?.executor || null; }
 async function watch(guild, type, label, limit) {
-  if (!securitySettings.antiNuke) return;
+  if (!inGuild(guild)||!securitySettings.antiNuke) return;
   const user = await executor(guild, type);
-  if (!user || user.bot || safe(user.id)) return;
+  if (!user || safe(user.id) || user.id===guild.ownerId) return;
   const key = guild.id + ":" + user.id + ":" + type, now = Date.now();
   const recent = (actions.get(key) || []).filter(t => now - t < 10000); recent.push(now); actions.set(key, recent);
   if (recent.length < limit) return;
@@ -45,6 +52,7 @@ async function watch(guild, type, label, limit) {
 }
 
 async function setGuildLockdown(guild, action) {
+  if(!inGuild(guild))throw Error("Wrong guild");
   const channels = await guild.channels.fetch();
   let changed = 0;
   for (const c of channels.values()) {
@@ -54,7 +62,7 @@ async function setGuildLockdown(guild, action) {
       if (!locked.has(c.id)) {
         const ow = c.permissionOverwrites.cache.get(everyone.id);
         const previous = ow?.allow.has(PermissionFlagsBits.SendMessages) ? true : ow?.deny.has(PermissionFlagsBits.SendMessages) ? false : null;
-        locked.set(c.id, previous);
+        locked.set(c.id, previous);saveLockdown();
       }
       const ok = await c.permissionOverwrites.edit(everyone, { SendMessages: false }, { reason: "CW Security emergency lockdown" }).then(() => true).catch(() => false);
       if (ok) changed++;
@@ -62,7 +70,7 @@ async function setGuildLockdown(guild, action) {
       if (!locked.has(c.id)) continue;
       const previous = locked.get(c.id);
       const ok = await c.permissionOverwrites.edit(everyone, { SendMessages: previous }, { reason: "CW Security lockdown lifted" }).then(() => true).catch(() => false);
-      if (ok) { changed++; locked.delete(c.id); }
+      if (ok) { changed++; locked.delete(c.id);saveLockdown(); }
     }
   }
   return changed;
@@ -72,11 +80,11 @@ client.on("channelDelete", c => watch(c.guild, AuditLogEvent.ChannelDelete, "Cha
 client.on("roleDelete", r => watch(r.guild, AuditLogEvent.RoleDelete, "Role deletion", 3));
 client.on("guildBanAdd", b => watch(b.guild, AuditLogEvent.MemberBanAdd, "Member bans", 4));
 client.on("guildMemberRemove", m => watch(m.guild, AuditLogEvent.MemberKick, "Member kicks", 5));
-client.on("webhookUpdate", async c => { const user = await executor(c.guild, AuditLogEvent.WebhookCreate); if (user && !safe(user.id)) await alert(c.guild, "Webhook change", "A webhook change was detected in #" + c.name + " by " + user.tag + ".", 0xF59E0B); });
-client.on("guildMemberAdd", async m => { if (Date.now() - m.user.createdTimestamp < 3 * 86400000) await alert(m.guild, "New account joined", m.user.tag + " (" + m.id + ") has an account younger than 3 days.", 0xF59E0B); });
+client.on("webhookUpdate", async c => { if(!inGuild(c.guild))return; const user = await executor(c.guild, AuditLogEvent.WebhookCreate); if (user && !safe(user.id)) await alert(c.guild, "Webhook change", "A webhook change was detected in #" + c.name + " by " + user.tag + ".", 0xF59E0B); });
+client.on("guildMemberAdd", async m => { if(!inGuild(m.guild))return; const now=Date.now();raidJoins.push(now);while(raidJoins[0]<now-15000)raidJoins.shift();if(raidJoins.length>=8&&now-lastRaidAlert>60000){lastRaidAlert=now;await alert(m.guild,"Join surge detected",raidJoins.length+" joins in 15 seconds. Review new members.",0xF59E0B);} if (Date.now() - m.user.createdTimestamp < 3 * 86400000) await alert(m.guild, "New account joined", m.user.tag + " (" + m.id + ") has an account younger than 3 days.", 0xF59E0B); });
 const scam = [/discord(?:app)?\.com\/invite\//i, /free[\W_]*(nitro|gift)/i, /(steam|roblox)[\W_]*(gift|verify|free)/i, /discord[\W_]*(support|staff)[\W_]*(verify|claim)/i];
 client.on("messageCreate", async m => {
-  if (!m.guild || m.author.bot) return;
+  if (!inGuild(m.guild) || m.author.bot) return;
   const key = m.guild.id + ":" + m.author.id, now = Date.now();
   const recent = (spam.get(key) || []).filter(t => now - t < 7000); recent.push(now); spam.set(key, recent);
   const privileged = m.member?.permissions.has(PermissionFlagsBits.ManageMessages) || safe(m.author.id);
@@ -117,7 +125,7 @@ function readWarnings() { try { const value=JSON.parse(fs.readFileSync(WARNINGS_
 function writeWarnings(value) { fs.writeFileSync(WARNINGS_FILE,JSON.stringify(value,null,2)); }
 
 client.on("interactionCreate", async i => {
-  if (!i.isChatInputCommand()) return;
+  if (!i.isChatInputCommand()||!inGuild(i.guild)) return;
   if (["warn","warnings","clear-warnings","unban"].includes(i.commandName)) {
     const isWarn = i.commandName === "warn";
     const isWarnings = i.commandName === "warnings";
@@ -166,9 +174,10 @@ client.on("interactionCreate", async i => {
       "",
       "Some detections are pattern-based and are not a guarantee against every scam or raid."
     ].join("\n");
-    return i.reply({ephemeral:true,embeds:[embed("CW SECURITY CONFIGURATION",report,0x8B5CF6)]});
+    return i.reply({ephemeral:true,embeds:[embed("CW SECURITY CONFIGURATION",report,0x168DFF)]});
   }
   if (i.commandName === "security-clear-alerts") {
+    if(!i.memberPermissions?.has(PermissionFlagsBits.Administrator))return i.reply({content:"Administrator required.",ephemeral:true});
     const removed=alertHistory.length;
     alertHistory.length=0;
     alerts=0;
@@ -205,14 +214,14 @@ client.on("interactionCreate", async i => {
         const amount = i.options.getInteger("amount", true);
         const deleted = await i.channel.bulkDelete(amount, true);
         await i.editReply("💜 Deleted " + deleted.size + " recent messages. Messages older than 14 days cannot be bulk-deleted.");
-        await alert(i.guild, "Messages purged", i.user.tag + " deleted " + deleted.size + " messages in #" + i.channel.name + ".", 0x8B5CF6);
+        await alert(i.guild, "Messages purged", i.user.tag + " deleted " + deleted.size + " messages in #" + i.channel.name + ".", 0x168DFF);
         return;
       }
       if (command === "slowmode") {
         const seconds = i.options.getInteger("seconds", true);
         await i.channel.setRateLimitPerUser(seconds, "CW Security slowmode set by " + i.user.tag);
         await i.editReply(seconds ? "💜 Slowmode set to " + seconds + " seconds." : "💜 Slowmode disabled.");
-        await alert(i.guild, "Slowmode changed", i.user.tag + " set #" + i.channel.name + " slowmode to " + seconds + " seconds.", 0x8B5CF6);
+        await alert(i.guild, "Slowmode changed", i.user.tag + " set #" + i.channel.name + " slowmode to " + seconds + " seconds.", 0x168DFF);
         return;
       }
       const user = i.options.getUser("user", true);
@@ -220,6 +229,8 @@ client.on("interactionCreate", async i => {
       if (user.id === i.user.id) return i.editReply("You cannot apply this action to yourself.");
       if (user.id === client.user.id) return i.editReply("I cannot apply this action to myself.");
       const member = await i.guild.members.fetch(user.id).catch(() => null);
+      if(safe(user.id)||user.id===i.guild.ownerId)return i.editReply("Protected member.");
+      if(member&&i.user.id!==i.guild.ownerId&&i.member.roles.highest.comparePositionTo(member.roles.highest)<=0)return i.editReply("You cannot moderate a member with an equal or higher role.");
       if (command === "ban") {
         const days = i.options.getInteger("delete_days") || 0;
         await i.guild.members.ban(user.id, { reason: reason + " • Moderator: " + i.user.tag, deleteMessageSeconds: days * 86400 });
@@ -240,7 +251,7 @@ client.on("interactionCreate", async i => {
           await i.editReply("💜 Kicked **" + user.tag + "**. Reason: " + reason);
         }
       }
-      await alert(i.guild, "Moderation action: " + command, "Moderator: " + i.user.tag + "\nTarget: " + user.tag + " (" + user.id + ")\nReason: " + reason, 0x8B5CF6);
+      await alert(i.guild, "Moderation action: " + command, "Moderator: " + i.user.tag + "\nTarget: " + user.tag + " (" + user.id + ")\nReason: " + reason, 0x168DFF);
     } catch (error) {
       console.error("Security moderation command failed:", error);
       await i.editReply("The action failed. Check my permissions, role position and the target member's role.");
@@ -287,13 +298,21 @@ function startDashboard() {
   }
   function sameOrigin(req, res, next) {
     const origin = req.get("origin");
+    if (!origin) return res.status(403).json({error:"Origin required."});
     if (origin) {
       try { if (new URL(origin).host !== req.get("host")) return res.status(403).json({ error: "Cross-origin request blocked." }); }
       catch { return res.status(403).json({ error: "Invalid request origin." }); }
     }
     next();
   }
-  function auth(req, res, next) { if (!validSession(req)) return res.status(401).json({ error: "Staff Discord sign-in required." }); next(); }
+  async function auth(req,res,next){
+ if(!validSession(req))return res.status(401).json({error:"Staff Discord sign-in required."});
+ const guild=client.guilds.cache.get(process.env.GUILD_ID);
+ if(!client.isReady()||!guild)return res.status(503).json({error:"Discord bot is offline."});
+ const id=readSignedCookie(req,cookieName)[1],member=await guild.members.fetch({user:id,force:true}).catch(()=>null);
+ if(!member||!(trusted.has(id)||member.permissions.has(PermissionFlagsBits.Administrator)||member.roles.cache.some(r=>staffRoles.has(r.id))))return res.status(403).json({error:"Staff access no longer authorised."});
+ req.cwAdmin=trusted.has(id)||member.permissions.has(PermissionFlagsBits.Administrator);next();
+ }
   function setCookie(res, name, value, options = {}) {
     res.cookie(name, value, { httpOnly: true, secure: true, sameSite: "lax", maxAge: options.maxAge || 10 * 60 * 1000, path: "/" });
   }
@@ -303,7 +322,7 @@ function startDashboard() {
     if (!response.ok) throw new Error(data.message || "Discord authentication failed.");
     return data;
   }
-  app.get("/healthz", (_req, res) => res.status(200).send("CW Security online"));
+  app.get("/healthz", (_req, res) => res.status(200).send(client.isReady()?"CW Security online":"Dashboard running; Discord offline"));
   app.get("/", (_req, res) => res.sendFile(path.join(__dirname, "dashboard.html")));
   app.get("/api/auth/discord", (req, res) => {
     if (!process.env.CLIENT_ID || !process.env.DISCORD_CLIENT_SECRET || !baseUrl || sessionSecret.length < 32) return res.status(503).send("Dashboard Discord login is not configured. Add DISCORD_CLIENT_SECRET, DASHBOARD_BASE_URL and DASHBOARD_SESSION_SECRET in Render.");
@@ -356,10 +375,18 @@ function startDashboard() {
   });
   app.get("/api/status", auth, async (_req, res) => {
     const guild = client.guilds.cache.get(process.env.GUILD_ID) || await client.guilds.fetch(process.env.GUILD_ID).catch(() => null);
-    res.json({ online: client.isReady(), alertsCount: alerts, lastAlert, guild: guild ? { id: guild.id, name: guild.name, memberCount: guild.memberCount } : null });
+    res.json({ online: client.isReady(), settings:securitySettings, canManage:_req.cwAdmin, lockedChannels:locked.size, uptime:Math.floor(process.uptime()), alertsCount: alerts, lastAlert, guild: guild ? { id: guild.id, name: guild.name, memberCount: guild.memberCount } : null });
   });
   app.get("/api/alerts", auth, (_req, res) => res.json({ alerts: alertHistory }));
-  app.post("/api/lockdown", sameOrigin, auth, async (req, res) => {
+  app.post("/api/settings",sameOrigin,auth,async(req,res)=>{
+ if(!req.cwAdmin)return res.status(403).json({error:"Administrator required."});
+ const {key,enabled}=req.body||{};if(!Object.hasOwn(securitySettings,key)||typeof enabled!=="boolean")return res.status(400).json({error:"Invalid setting."});
+ const previous=securitySettings[key];securitySettings[key]=enabled;
+ try{saveSecuritySettings()}catch{securitySettings[key]=previous;return res.status(500).json({error:"Could not save setting."})}
+ await alert(client.guilds.cache.get(process.env.GUILD_ID),"Protection setting changed",key+" = "+enabled+" by "+readSignedCookie(req,cookieName)[1],0x168DFF);res.json({ok:true});
+ });
+ app.post("/api/lockdown", sameOrigin, auth, async (req, res) => {
+ if(!req.cwAdmin)return res.status(403).json({error:"Administrator required."});
     const action = req.body?.action;
     if (![ "lock", "unlock" ].includes(action)) return res.status(400).json({ error: "Choose lock or unlock." });
     const parts = readSignedCookie(req, cookieName);
@@ -383,7 +410,7 @@ function startDashboard() {
   const port = Number(process.env.PORT || 3000);
   app.listen(port, "0.0.0.0", () => console.log("CW Security Dashboard listening on port " + port));
 }
-client.once("ready", async () => {
+client.once("clientReady", async () => {
   console.log("CW SECURITY BOT ONLINE as " + client.user.tag);
   const rest = new REST({ version: "10" }).setToken(process.env.BOT_TOKEN);
   try { await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID), { body: commands }); console.log("CW Security slash commands registered."); }
@@ -393,4 +420,4 @@ client.once("ready", async () => {
 client.on("error", e => console.error("Discord client error:", e));
 process.on("unhandledRejection", e => console.error("Unhandled rejection:", e));
 startDashboard();
-client.login(process.env.BOT_TOKEN);
+client.login(process.env.BOT_TOKEN).catch(e=>{console.error("Discord login failed:",e.message);process.exit(1)});
